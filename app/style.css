@@ -146,3 +146,4 @@ nav a.on { color: var(--accent); font-weight: 700; }
 .stats span { font-size: 12px; color: var(--muted); line-height: 1.2; }
 .stats em { font-size: 12px; font-style: normal; color: var(--ok); }
 nav a { font-size: 13px; }
+.swapbtn { padding: 2px 8px; margin-right: 6px; }

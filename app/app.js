@@ -184,13 +184,24 @@ function session() {
         <span class="muted">${i.sets > 1 ? i.sets + '×' : ''}${h(i.reps)}${db.exercises[i.ex]?.kind === 'cardio' ? "'" : ''}</span></div>`).join('')}
       <textarea data-field="warmupNote" placeholder="Note sul warm-up" style="margin-top:10px">${h(a.warmupNote || '')}</textarea>
     </details>` : ''}
-    ${day.items.filter(item => a.entries[item.ex]).map(item => exerciseCard(item, a.entries[item.ex])).join('')}
+    ${activeItems().filter(item => a.entries[item.ex]).map(item => exerciseCard(item, a.entries[item.ex])).join('')}
     <label class="muted small">Note sull'allenamento</label>
     <textarea data-field="sessionNote">${h(a.note || '')}</textarea>
     <div class="row" style="margin-top:14px">
       <button class="danger" data-act="cancel">Annulla</button>
       <button class="primary grow" data-act="finish">Termina allenamento</button>
     </div>`;
+}
+
+function swapPicker(item) {
+  const orig = item.orig || item.ex;
+  if (swapEdit !== orig) return '';
+  const inUse = new Set(activeItems().map(i => i.ex));
+  const opts = Object.entries(db.exercises).filter(([id]) => !inUse.has(id) || id === orig)
+    .sort((a, b) => a[1].name.localeCompare(b[1].name))
+    .map(([id, e]) => `<option value="${id}" ${id === item.ex ? 'selected' : ''}>${h(e.name)}${id === orig ? ' (originale)' : ''}</option>`).join('');
+  return `<div style="margin-top:8px"><label class="muted small">Sostituisci con (oggi soltanto):</label>
+    <select class="full" id="swapSel" data-orig="${orig}"><option value="">— scegli —</option>${opts}</select></div>`;
 }
 
 function exerciseCard(item, entry) {
@@ -203,8 +214,11 @@ function exerciseCard(item, entry) {
     ? `Ultima volta (${dateIt(last.s.start)}): <b>${setsText(last.e, ex.kind)}</b>${last.e.outlook ? ' · ' + h(outlookText(last.e)) : ''}`
     : item.weight != null ? `Ultimo carico registrato: <b>${fmtKg(item.weight)} kg</b>` : '';
   return `<div class="card ex ${done >= entry.sets.length ? 'done' : ''}">
-    <div class="row between"><h3><a href="#/ex/${item.ex}" style="color:inherit">${h(ex.name)}</a></h3><span class="muted">${done}/${entry.sets.length}</span></div>
-    <div class="muted small">${item.sets} × ${h(item.reps)} ${unit}${ex.kind !== 'cardio' ? ' · ' + restButton(db.active.dayId, item) : ''}${ex.perSide ? ' · kg per lato' : ''}${item.note ? ' · ' + h(item.note) : ''}</div>
+    <div class="row between"><h3><a href="#/ex/${item.ex}" style="color:inherit">${h(ex.name)}</a></h3>
+      <span class="row"><button class="small ghost swapbtn" data-act="swapOpen" data-ex="${item.orig || item.ex}">⇄</button><span class="muted">${done}/${entry.sets.length}</span></span></div>
+    ${item.orig ? `<div class="tip small">Al posto di ${h(exName(item.orig))}</div>` : ''}
+    ${swapPicker(item)}
+    <div class="muted small">${item.sets} × ${h(item.reps)} ${unit}${ex.kind !== 'cardio' ? ' · ' + (item.orig ? 'rec ' + restLabel(item.rest) : restButton(db.active.dayId, item)) : ''}${ex.perSide ? ' · kg per lato' : ''}${item.note ? ' · ' + h(item.note) : ''}</div>
     ${restPicker(db.active.dayId, item)}
     ${lastTxt ? `<div class="hint">${lastTxt}</div>` : ''}
     ${sug ? `<div class="sugg">${sug.by === 'coach' ? 'Suggerito dal coach' : 'Suggerito'}: <b>${fmtKg(sug.kg)} kg${ex.perSide ? '/lato' : ''}</b> × ${h(item.reps)}<div class="muted small">${h(sug.why)}</div></div>` : ''}
@@ -442,24 +456,52 @@ const onSessionPage = () => location.hash.startsWith('#/session');
 
 /* ---------- azioni ---------- */
 
+function newEntry(item) {
+  const last = lastEntry(item.ex);
+  const sug = suggest(item);
+  const [lo] = range(item.reps);
+  return {
+    sets: Array.from({ length: item.sets }, (_, i) => {
+      const ls = last?.e.sets[i] || last?.e.sets[last.e.sets.length - 1];
+      // reps: mai sotto il minimo dell'obiettivo attuale (se il coach lo alza, si riparte da lì)
+      const reps = sug ? lo : Math.max(ls?.reps ?? 0, lo ?? 0) || null;
+      return { kg: sug?.kg ?? ls?.kg ?? item.weight ?? null, reps, done: false };
+    }),
+    outlook: null,
+    note: '',
+  };
+}
+
+// Esercizi dell'allenamento in corso, con le sostituzioni fatte al momento (⇄).
+// Un esercizio sostituito prende serie, reps e carichi da dove compare nel programma, se c'è.
+function activeItems() {
+  const a = db.active;
+  const day = findDay(a.dayId);
+  return day.items.map(it => {
+    const n = a.swap?.[it.ex];
+    if (!n) return it;
+    const other = db.program.days.flatMap(d => d.items).find(x => x.ex === n);
+    return other ? { ...other, orig: it.ex } : { ...it, ex: n, orig: it.ex, weight: null, coachKg: null, coachAt: null, note: '' };
+  });
+}
+const activeItem = exId => activeItems().find(i => i.ex === exId);
+
+function swapExercise(orig, ex) {
+  const a = db.active;
+  a.swap = a.swap || {};
+  if (ex === orig) delete a.swap[orig]; else a.swap[orig] = ex;
+  if (!a.entries[ex]) a.entries[ex] = newEntry(activeItem(ex));
+  swapEdit = null;
+  save();
+  render();
+  toast(ex === orig ? `Torni a ${exName(orig)}` : `${exName(orig)} → ${exName(ex)}`);
+}
+let swapEdit = null;
+
 function startSession(dayId) {
   const day = findDay(dayId);
   const entries = {};
-  for (const item of day.items) {
-    const last = lastEntry(item.ex);
-    const sug = suggest(item);
-    const [lo] = range(item.reps);
-    entries[item.ex] = {
-      sets: Array.from({ length: item.sets }, (_, i) => {
-        const ls = last?.e.sets[i] || last?.e.sets[last.e.sets.length - 1];
-        // reps: mai sotto il minimo dell'obiettivo attuale (se il coach lo alza, si riparte da lì)
-        const reps = sug ? lo : Math.max(ls?.reps ?? 0, lo ?? 0) || null;
-        return { kg: sug?.kg ?? ls?.kg ?? item.weight ?? null, reps, done: false };
-      }),
-      outlook: null,
-      note: '',
-    };
-  }
+  for (const item of day.items) entries[item.ex] = newEntry(item);
   db.active = { id: uid(), dayId, start: Date.now(), warmup: {}, entries, note: '' };
   save();
   unlockAudio();
@@ -472,7 +514,7 @@ function finishSession(auto = false) {
   const a = db.active;
   const day = findDay(a.dayId);
   if (!day) { db.active = null; save(); return go('#/'); } // giorno tolto dal foglio nel frattempo
-  const entries = day.items
+  const entries = activeItems()
     .map(item => ({ item, en: a.entries[item.ex] }))
     .filter(({ en }) => en && en.sets.some(s => s.done))
     .map(({ item, en }) => ({ ex: item.ex, sets: en.sets.filter(s => s.done).map(({ kg, reps }) => ({ kg, reps })), outlook: en.outlook, note: en.note }));
@@ -545,6 +587,7 @@ function setRest(dayId, exId, sec) {
 }
 
 const actions = {
+  swapOpen: el => { swapEdit = swapEdit === el.dataset.ex ? null : el.dataset.ex; render(); },
   restOpen: el => { const k = `${el.dataset.day}|${el.dataset.ex}`; restEdit = restEdit === k ? null : k; render(); },
   restSet: el => {
     let sec = el.dataset.sec;
@@ -566,7 +609,7 @@ const actions = {
     const s = en.sets[+el.dataset.i];
     s.done = !s.done;
     save();
-    const item = findDay(db.active.dayId).items.find(i => i.ex === el.dataset.ex);
+    const item = activeItem(el.dataset.ex);
     const kind = db.exercises[el.dataset.ex]?.kind;
     if (s.done && kind !== 'cardio') startTimer(item.rest, `${exName(el.dataset.ex)} · serie ${+el.dataset.i + 1}`);
     render();
@@ -578,7 +621,7 @@ const actions = {
   cancel: () => { if (confirm('Annullare l\'allenamento? Quanto segnato finora andrà perso.')) { db.active = null; db.timer = null; save(); clearNotif(); go('#/'); } },
   timerAdd: el => { if (db.timer) { db.timer.end += +el.dataset.sec * 1000; db.timer.total = Math.max(1, db.timer.total + +el.dataset.sec); save(); showTimerNotif(); tick(); } },
   work: el => {
-    const item = findDay(db.active.dayId).items.find(i => i.ex === el.dataset.ex);
+    const item = activeItem(el.dataset.ex);
     const set = db.active.entries[el.dataset.ex].sets[+el.dataset.i];
     const sec = set.reps || range(item.reps)[0] || 30;
     // esercizi "per lato" (es. Side Plank): lato 1, 5" per cambiare, lato 2, poi recupero
@@ -614,6 +657,7 @@ function autoClose() {
 
 document.addEventListener('change', e => {
   if (e.target.id === 'progSel') go(`#/progress/${e.target.value}`);
+  if (e.target.id === 'swapSel' && e.target.value) swapExercise(e.target.dataset.orig, e.target.value);
 });
 
 document.addEventListener('input', e => {
