@@ -403,8 +403,11 @@ function program() {
 }
 
 function linkForm() {
-  return `<input type="url" id="linkInput" class="full" placeholder="Link di collegamento" value="">
-    <button class="primary full" style="margin-top:8px" data-act="linkSave">Collega</button>`;
+  return `<button class="full" data-act="linkPaste">📋 Incolla dagli appunti e collega</button>
+    <p class="muted small" style="margin:10px 0 4px">oppure incollalo qui:</p>
+    <textarea id="linkInput" class="full" rows="3" placeholder="https://script.google.com/macros/s/…/exec?k=…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <button class="primary full" style="margin-top:8px" data-act="linkSave">Collega</button>
+    ${linkError ? `<p class="tip">${h(linkError)}</p>` : ''}`;
 }
 
 function data() {
@@ -546,10 +549,20 @@ function finishSession(auto = false) {
   sync();
 }
 
+// Accetta il link anche "sporco" (spazi, a capo, caratteri invisibili, testo intorno, link dell'app codificato).
+function cleanLink(raw) {
+  let t = String(raw || '').replace(/[​-‍﻿\s]/g, '');
+  if (/%3A%2F%2F/i.test(t)) { try { t = decodeURIComponent(t); } catch {} }
+  const m = t.match(/https:\/\/script\.google(?:usercontent)?\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec\?k=[A-Za-z0-9_-]+/);
+  return m ? m[0] : t;
+}
+let linkError = '';
+
 function setLink(link) {
   try {
-    const u = new URL(link.trim());
+    const u = new URL(cleanLink(link));
     if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u.href) || !u.searchParams.get('k')) throw new Error();
+    linkError = '';
     db.link = u.href;
     db.syncError = null;
     save();
@@ -558,8 +571,9 @@ function setLink(link) {
     render();
     sync();
   } catch {
+    linkError = `Link non riconosciuto. Deve iniziare con https://script.google.com/macros/s/ e finire con ?k=… (ricevuto: "${String(link || '').slice(0, 60)}${String(link || '').length > 60 ? '…' : ''}")`;
     toast('Link non valido');
-    history.replaceState(null, '', location.pathname + '#/data');
+    if (!/^#\/?$/.test(location.hash) && location.hash) history.replaceState(null, '', location.pathname + '#/');
     render();
   }
 }
@@ -635,6 +649,10 @@ const actions = {
   askNotif: async () => { await askNotif(); render(); },
   testSound: () => { unlockAudio(); setTimeout(() => { beep(); navigator.vibrate?.([400, 150, 400]); }, 150); },
   linkSave: () => setLink($('#linkInput').value),
+  linkPaste: async () => {
+    try { setLink(await navigator.clipboard.readText()); }
+    catch { linkError = 'Il telefono non permette di leggere gli appunti: tieni premuto nel riquadro qui sotto, scegli Incolla e premi Collega.'; render(); }
+  },
   syncNow: () => sync(true),
   unlink: () => {
     if (db.outbox.length && !confirm(`Ci sono ${db.outbox.length} allenamenti non ancora inviati al foglio: andranno persi. Continuare?`)) return;
