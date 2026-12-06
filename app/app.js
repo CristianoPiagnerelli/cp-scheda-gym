@@ -521,7 +521,10 @@ function finishSession(auto = false) {
   if (!entries.length) {
     if (!auto && !confirm('Nessuna serie segnata come fatta. Scartare l\'allenamento?')) return;
   } else {
-    const note = [a.warmupNote && `Warm-up: ${a.warmupNote}`, a.note].filter(Boolean).join(' · ');
+    // note scritte su esercizi saltati (nessuna serie fatta): finiscono nelle note dell'allenamento
+    const skipped = activeItems().filter(i => { const en = a.entries[i.ex]; return en?.note && !en.sets.some(s => s.done); })
+      .map(i => `${exName(i.ex)} (saltato): ${a.entries[i.ex].note}`);
+    const note = [a.warmupNote && `Warm-up: ${a.warmupNote}`, ...skipped, a.note].filter(Boolean).join(' · ');
     const end = auto ? a.lastAt || a.start + Math.max(30, entries.reduce((n, e) => n + e.sets.length, 0) * 3) * 60000 : Date.now();
     const s = { id: a.id, dayId: a.dayId, dayName: day.name, start: a.start, end, entries, note: [note, auto && 'chiuso in automatico'].filter(Boolean).join(' · ') };
     db.sessions.push(s);
