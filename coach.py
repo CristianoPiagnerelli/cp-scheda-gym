@@ -10,6 +10,8 @@ import sys
 import time
 import urllib.parse
 import urllib.error
+
+sys.stdout.reconfigure(encoding="utf-8")
 import urllib.request
 
 ROOT = pathlib.Path(__file__).parent
